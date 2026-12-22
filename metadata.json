@@ -1,0 +1,6 @@
+{
+  "name": "Myntra Atelier",
+  "description": "Smart outfit builder and size-confidence fashion storefront with mix-and-match lookbooks, deterministic fit recommendations, checkout, and store sizing insights.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -17,6 +17,17 @@ import type {
   Product,
   SizeCode,
 } from './src/types.ts';
+import {
+  checkPincodeServiceability,
+  evaluateAllCoupons,
+  evaluateCoupon,
+  getCartUpsells,
+  getPersonalizedFeed,
+  getProductRecommendations,
+  getSearchSuggestions,
+  getTrendingProducts,
+  STORE_COUPONS,
+} from './server/recommendationEngine.ts';
 import { calculateSizeRecommendation } from './server/sizeEngine.ts';
 import {
   buildInsights,
@@ -26,6 +37,7 @@ import {
   saveStore,
   UPLOADS_DIR,
 } from './server/store.ts';
+import { syncCatalogFromFirestore } from './server/firestoreSync.ts';
 
 dotenv.config();
 
@@ -233,14 +245,47 @@ function computeCartResponse(): CartResponse {
 
   const subtotal = items.reduce((sum, item) => sum + item.lineTotal, 0);
   const itemCount = items.reduce((sum, item) => sum + item.quantity, 0);
-  const shippingFee =
+  const baseShippingFee =
     itemCount === 0 || subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : FLAT_SHIPPING_FEE;
+
+  let appliedCoupon: string | null = store.appliedCoupon;
+  let discountAmount = 0;
+  let shippingFee = baseShippingFee;
+
+  if (appliedCoupon) {
+    const coupon = STORE_COUPONS.find((c) => c.code === appliedCoupon);
+    if (!coupon) {
+      appliedCoupon = null;
+      store.appliedCoupon = null;
+    } else {
+      const result = evaluateCoupon(coupon, items, subtotal, baseShippingFee);
+      if (!result.eligible) {
+        appliedCoupon = null;
+        store.appliedCoupon = null;
+      } else if (coupon.discountType === 'freeship') {
+        shippingFee = 0;
+        discountAmount = baseShippingFee;
+      } else {
+        discountAmount = result.estimatedSavings;
+      }
+    }
+  }
+
+  const allEvaluated = evaluateAllCoupons(items, subtotal, baseShippingFee);
+  const bestCoupon = allEvaluated.find((c) => c.isBest);
+  const payableSubtotal =
+    appliedCoupon && STORE_COUPONS.find((c) => c.code === appliedCoupon)?.discountType !== 'freeship'
+      ? Math.max(0, subtotal - discountAmount)
+      : subtotal;
 
   return {
     items,
     subtotal,
+    discountAmount,
+    appliedCoupon,
+    bestCouponCode: bestCoupon?.code ?? null,
     shippingFee,
-    total: subtotal + shippingFee,
+    total: payableSubtotal + shippingFee,
     freeShippingThreshold: FREE_SHIPPING_THRESHOLD,
     itemCount,
   };
@@ -261,11 +306,12 @@ async function startServer() {
     smallJson(req, res, next);
   });
 
-  // Ensure initial datastore and uploads dir exist at boot
+  // Ensure initial datastore and uploads dir exist at boot, then hydrate permanent Firestore catalog
   getStore();
   if (!fs.existsSync(UPLOADS_DIR)) {
     fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   }
+  await syncCatalogFromFirestore();
 
   // Health Check
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -276,6 +322,13 @@ async function startServer() {
       outfitsCount: store.outfits.length,
       ordersCount: store.orders.length,
     });
+  });
+
+  // Trigger authoritative read-only refresh from Firestore (trusts only Firestore, never request body)
+  app.post('/api/catalog/refresh', async (_req: Request, res: Response) => {
+    const synced = await syncCatalogFromFirestore();
+    const store = getStore();
+    res.json({ synced, productsCount: store.products.length });
   });
 
   // Serve validated uploaded images safely
@@ -425,103 +478,150 @@ async function startServer() {
     }
   });
 
-  // Protected Admin Custom Product Creation
-  app.post('/api/admin/products', requireAdmin, (req: Request, res: Response) => {
-    const store = getStore();
-    const title = cleanText(req.body?.title, 90);
-    const brand = cleanText(req.body?.brand, 50);
-    const category = cleanText(req.body?.category, 24) as Category;
-    const occasion = cleanText(req.body?.occasion, 24) as Occasion;
-    const fitType = cleanText(req.body?.fitType, 24) as FitType;
-    const fabric = cleanText(req.body?.fabric, 80) || 'Cotton Blend';
-    const colorName = cleanText(req.body?.colorName, 40) || 'Signature Tone';
-    const colorHexRaw = cleanText(req.body?.colorHex, 10);
-    const colorHex = /^#[0-9a-fA-F]{6}$/.test(colorHexRaw) ? colorHexRaw : '#D4D4D8';
-    const accentHexRaw = cleanText(req.body?.accentHex, 10);
-    const accentHex = /^#[0-9a-fA-F]{6}$/.test(accentHexRaw) ? accentHexRaw : '#3F3F46';
-    const imageUrl = cleanText(req.body?.imageUrl, 500);
+  function cleanupUnusedUpload(imageUrl: string | undefined, products: Product[]): void {
+    if (!imageUrl || !imageUrl.startsWith('/api/uploads/')) return;
+    const stillUsed = products.some((p) => p.imageUrl === imageUrl);
+    if (stillUsed) return;
+    const filename = imageUrl.slice('/api/uploads/'.length);
+    if (!/^[a-f0-9]{16,32}\.(jpg|png|webp)$/.test(filename)) return;
+    try {
+      const target = resolveSafeUploadPath(filename);
+      if (fs.existsSync(target)) fs.unlinkSync(target);
+    } catch {
+      // Ignore cleanup failure
+    }
+  }
+
+  function parseProductFields(
+    body: Record<string, unknown>,
+    existing?: Product
+  ): { error?: string; fields?: Omit<Product, 'id' | 'isCustom' | 'createdAt'> } {
+    const title = cleanText(body?.title, 90);
+    const brand = cleanText(body?.brand, 50);
+    const category = cleanText(body?.category, 24) as Category;
+    const occasion = cleanText(body?.occasion, 24) as Occasion;
+    const fitType = cleanText(body?.fitType, 24) as FitType;
+    const fabric = cleanText(body?.fabric, 80) || existing?.fabric || 'Cotton Blend';
+    const colorName = cleanText(body?.colorName, 40) || existing?.colorName || 'Signature Tone';
+    const colorHexRaw = cleanText(body?.colorHex, 10);
+    const colorHex = /^#[0-9a-fA-F]{6}$/.test(colorHexRaw)
+      ? colorHexRaw
+      : existing?.colorHex ?? '#D4D4D8';
+    const accentHexRaw = cleanText(body?.accentHex, 10);
+    const accentHex = /^#[0-9a-fA-F]{6}$/.test(accentHexRaw)
+      ? accentHexRaw
+      : existing?.accentHex ?? '#3F3F46';
+    const imageUrl = cleanText(body?.imageUrl, 500);
     const description =
-      cleanText(req.body?.description, 400) ||
+      cleanText(body?.description, 400) ||
+      existing?.description ||
       'Custom curated addition uploaded directly through the Myntra Atelier Admin Studio.';
     const careNote =
-      cleanText(req.body?.careNote, 160) || 'Refer to garment care label before washing.';
+      cleanText(body?.careNote, 160) ||
+      existing?.careNote ||
+      'Refer to garment care label before washing.';
 
-    const price = Math.round(Number(req.body?.price));
-    const rawMrp = Math.round(Number(req.body?.mrp));
+    const price = Math.round(Number(body?.price));
+    const rawMrp = Math.round(Number(body?.mrp));
     const mrp = !Number.isNaN(rawMrp) && rawMrp >= price ? rawMrp : price;
 
     if (title.length < 3) {
-      res.status(400).json({ error: 'Item title must be at least 3 characters.' });
-      return;
+      return { error: 'Item title must be at least 3 characters.' };
     }
     if (brand.length < 2) {
-      res.status(400).json({ error: 'Brand name must be at least 2 characters.' });
-      return;
+      return { error: 'Brand name must be at least 2 characters.' };
     }
     if (!VALID_CATEGORIES.has(category)) {
-      res.status(400).json({ error: 'Select a valid category.' });
-      return;
+      return { error: 'Select a valid category.' };
     }
     if (!VALID_OCCASIONS.has(occasion)) {
-      res.status(400).json({ error: 'Select a valid occasion.' });
-      return;
+      return { error: 'Select a valid occasion.' };
     }
     if (!VALID_FIT_TYPES.has(fitType)) {
-      res.status(400).json({ error: 'Select a valid fit tendency.' });
-      return;
+      return { error: 'Select a valid fit tendency.' };
     }
     if (Number.isNaN(price) || price < 99 || price > 500000) {
-      res.status(400).json({ error: 'Price must be between ₹99 and ₹5,00,000.' });
-      return;
+      return { error: 'Price must be between ₹99 and ₹5,00,000.' };
     }
     if (!isSafeProductImageUrl(imageUrl)) {
-      res.status(400).json({
+      return {
         error: 'Image must be an uploaded JPG/PNG/WebP or a valid https:// URL.',
-      });
-      return;
+      };
     }
 
-    const stockInput = (req.body?.stock ?? {}) as Partial<Record<SizeCode, unknown>>;
+    const stockInput = (body?.stock ?? {}) as Partial<Record<SizeCode, unknown>>;
     const stock: Record<SizeCode, number> = { S: 0, M: 0, L: 0, XL: 0 };
     let totalStock = 0;
     for (const sz of ['S', 'M', 'L', 'XL'] as SizeCode[]) {
-      const val = Math.round(Number(stockInput[sz] ?? 8));
+      const val = Math.round(Number(stockInput[sz] ?? existing?.stock[sz] ?? 8));
       stock[sz] = Number.isNaN(val) ? 0 : Math.max(0, Math.min(999, val));
       totalStock += stock[sz];
     }
     if (totalStock === 0) {
-      res.status(400).json({ error: 'Add stock for at least one size (S, M, L, or XL).' });
+      return { error: 'Add stock for at least one size (S, M, L, or XL).' };
+    }
+
+    const rawKind = cleanText(body?.garmentKind, 24) as GarmentKind;
+    const garmentKind = VALID_GARMENT_KINDS.has(rawKind)
+      ? rawKind
+      : existing?.garmentKind ?? defaultGarmentKindForCategory(category);
+
+    const skuCode = category.slice(0, 3).toUpperCase();
+    const rawSku = cleanText(body?.sku, 28).toUpperCase().replace(/[^A-Z0-9\-_]/g, '');
+    const sku = rawSku || existing?.sku || `MYN-${skuCode}-${crypto.randomInt(500, 999)}`;
+
+    const rawRating = Number(body?.rating);
+    const rating =
+      !Number.isNaN(rawRating) && body?.rating !== '' && body?.rating !== undefined
+        ? Math.max(1, Math.min(5, Math.round(rawRating * 10) / 10))
+        : existing?.rating ?? 4.8;
+
+    const rawReviewCount = Number(body?.reviewCount);
+    const reviewCount =
+      !Number.isNaN(rawReviewCount) &&
+      body?.reviewCount !== '' &&
+      body?.reviewCount !== undefined
+        ? Math.max(0, Math.min(100000, Math.round(rawReviewCount)))
+        : existing?.reviewCount ?? 1;
+
+    return {
+      fields: {
+        sku,
+        title,
+        brand,
+        category,
+        occasion,
+        price,
+        mrp,
+        fabric,
+        colorName,
+        colorHex,
+        accentHex,
+        fitType,
+        garmentKind,
+        imageUrl: imageUrl || undefined,
+        stock,
+        rating,
+        reviewCount,
+        description,
+        careNote,
+      },
+    };
+  }
+
+  // Protected Admin Custom Product Creation
+  app.post('/api/admin/products', requireAdmin, (req: Request, res: Response) => {
+    const store = getStore();
+    const parsed = parseProductFields((req.body ?? {}) as Record<string, unknown>);
+    if (parsed.error || !parsed.fields) {
+      res.status(400).json({ error: parsed.error || 'Invalid product details.' });
       return;
     }
 
-    const rawKind = cleanText(req.body?.garmentKind, 24) as GarmentKind;
-    const garmentKind = VALID_GARMENT_KINDS.has(rawKind)
-      ? rawKind
-      : defaultGarmentKindForCategory(category);
-
     const id = `prod-custom-${crypto.randomBytes(4).toString('hex')}`;
-    const skuCode = category.slice(0, 3).toUpperCase();
     const product: Product = {
       id,
-      sku: `MYN-${skuCode}-${crypto.randomInt(500, 999)}`,
-      title,
-      brand,
-      category,
-      occasion,
-      price,
-      mrp,
-      fabric,
-      colorName,
-      colorHex,
-      accentHex,
-      fitType,
-      garmentKind,
-      imageUrl: imageUrl || undefined,
-      stock,
-      rating: 4.8,
-      reviewCount: 1,
-      description,
-      careNote,
+      ...parsed.fields,
       isCustom: true,
       createdAt: new Date().toISOString(),
     };
@@ -532,7 +632,40 @@ async function startServer() {
     res.status(201).json({ product });
   });
 
-  // Protected Admin Delete Custom Product
+  // Protected Admin Update Any Product (custom or seeded)
+  app.put('/api/admin/products/:id', requireAdmin, (req: Request, res: Response) => {
+    const store = getStore();
+    const id = cleanText(req.params.id, 64);
+    const idx = store.products.findIndex((p) => p.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+
+    const existing = store.products[idx];
+    const parsed = parseProductFields((req.body ?? {}) as Record<string, unknown>, existing);
+    if (parsed.error || !parsed.fields) {
+      res.status(400).json({ error: parsed.error || 'Invalid product details.' });
+      return;
+    }
+
+    const previousImageUrl = existing.imageUrl;
+    const updated: Product = {
+      ...existing,
+      ...parsed.fields,
+    };
+
+    store.products[idx] = updated;
+    saveStore(store);
+
+    if (previousImageUrl && previousImageUrl !== updated.imageUrl) {
+      cleanupUnusedUpload(previousImageUrl, store.products);
+    }
+
+    res.json({ product: updated });
+  });
+
+  // Protected Admin Delete Any Product (custom or seeded)
   app.delete('/api/admin/products/:id', requireAdmin, (req: Request, res: Response) => {
     const store = getStore();
     const id = cleanText(req.params.id, 64);
@@ -543,15 +676,12 @@ async function startServer() {
     }
 
     const product = store.products[idx];
-    if (!product.isCustom) {
-      res.status(403).json({ error: 'Only custom admin-added items can be deleted.' });
-      return;
-    }
-
     store.products.splice(idx, 1);
 
-    // Clean up orphaned references in cart & outfits
+    // Clean up orphaned references in cart, outfits, wishlist, and recently viewed
     store.cart = store.cart.filter((item) => item.productId !== id);
+    store.wishlist = store.wishlist.filter((pid) => pid !== id);
+    store.recentlyViewed = store.recentlyViewed.filter((pid) => pid !== id);
     for (const outfit of store.outfits) {
       if (outfit.topId === id) outfit.topId = null;
       if (outfit.bottomId === id) outfit.bottomId = null;
@@ -560,22 +690,7 @@ async function startServer() {
     }
 
     saveStore(store);
-
-    // Remove uploaded image file if unused by any other product
-    if (product.imageUrl && product.imageUrl.startsWith('/api/uploads/')) {
-      const stillUsed = store.products.some((p) => p.imageUrl === product.imageUrl);
-      if (!stillUsed) {
-        const filename = product.imageUrl.slice('/api/uploads/'.length);
-        if (/^[a-f0-9]{16,32}\.(jpg|png|webp)$/.test(filename)) {
-          try {
-            const target = resolveSafeUploadPath(filename);
-            if (fs.existsSync(target)) fs.unlinkSync(target);
-          } catch {
-            // Ignore cleanup failure
-          }
-        }
-      }
-    }
+    cleanupUnusedUpload(product.imageUrl, store.products);
 
     res.json({ ok: true });
   });
@@ -646,6 +761,213 @@ async function startServer() {
     res.json({ product });
   });
 
+  // Live Search Autocomplete Suggestions
+  app.get('/api/search/suggest', (req: Request, res: Response) => {
+    const q = cleanText(req.query.q, 80);
+    res.json(getSearchSuggestions(q, getStore()));
+  });
+
+  // Deterministic Recommendations: For You, Trending, and Product-level
+  app.get('/api/recommendations/for-you', (req: Request, res: Response) => {
+    const limit = Math.max(1, Math.min(12, Number(req.query.limit) || 6));
+    res.json({ items: getPersonalizedFeed(getStore(), limit) });
+  });
+
+  app.get('/api/recommendations/trending', (req: Request, res: Response) => {
+    const limit = Math.max(1, Math.min(12, Number(req.query.limit) || 6));
+    res.json({ items: getTrendingProducts(getStore(), limit) });
+  });
+
+  app.get('/api/products/:id/recommendations', (req: Request, res: Response) => {
+    const store = getStore();
+    const id = cleanText(req.params.id, 64);
+    const product = store.products.find((p) => p.id === id);
+    if (!product) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    res.json(getProductRecommendations(product, store));
+  });
+
+  // Wishlist (Save for Later)
+  app.get('/api/wishlist', (_req: Request, res: Response) => {
+    const store = getStore();
+    const byId = new Map(store.products.map((p) => [p.id, p]));
+    const products = store.wishlist
+      .map((pid) => byId.get(pid))
+      .filter((p): p is Product => Boolean(p));
+    res.json({ ids: products.map((p) => p.id), products });
+  });
+
+  app.post('/api/wishlist/toggle', (req: Request, res: Response) => {
+    const store = getStore();
+    const productId = cleanText(req.body?.productId, 64);
+    const product = store.products.find((p) => p.id === productId);
+    if (!product) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const exists = store.wishlist.includes(productId);
+    if (exists) {
+      store.wishlist = store.wishlist.filter((id) => id !== productId);
+    } else {
+      store.wishlist.unshift(productId);
+    }
+    saveStore(store);
+    const byId = new Map(store.products.map((p) => [p.id, p]));
+    const products = store.wishlist
+      .map((pid) => byId.get(pid))
+      .filter((p): p is Product => Boolean(p));
+    res.json({ saved: !exists, ids: products.map((p) => p.id), products });
+  });
+
+  // Recently Viewed History (feeds personalized suggestions)
+  app.get('/api/recently-viewed', (_req: Request, res: Response) => {
+    const store = getStore();
+    const byId = new Map(store.products.map((p) => [p.id, p]));
+    const products = store.recentlyViewed
+      .map((pid) => byId.get(pid))
+      .filter((p): p is Product => Boolean(p));
+    res.json({ products });
+  });
+
+  app.post('/api/recently-viewed', (req: Request, res: Response) => {
+    const store = getStore();
+    const productId = cleanText(req.body?.productId, 64);
+    const product = store.products.find((p) => p.id === productId);
+    if (!product) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    store.recentlyViewed = [
+      productId,
+      ...store.recentlyViewed.filter((id) => id !== productId),
+    ].slice(0, 12);
+    saveStore(store);
+    const byId = new Map(store.products.map((p) => [p.id, p]));
+    const products = store.recentlyViewed
+      .map((pid) => byId.get(pid))
+      .filter((p): p is Product => Boolean(p));
+    res.json({ products });
+  });
+
+  // Pincode Delivery ETA & COD Serviceability
+  app.get('/api/pincode/:code', (req: Request, res: Response) => {
+    const code = cleanText(req.params.code, 10);
+    const result = checkPincodeServiceability(code);
+    if (!result.serviceable) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  // Product Reviews & Verified Fit Breakdown
+  app.get('/api/products/:id/reviews', (req: Request, res: Response) => {
+    const store = getStore();
+    const productId = cleanText(req.params.id, 64);
+    const product = store.products.find((p) => p.id === productId);
+    if (!product) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const reviews = store.reviews
+      .filter((r) => r.productId === productId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    const starCounts: Record<1 | 2 | 3 | 4 | 5, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    for (const r of reviews) {
+      const key = Math.min(5, Math.max(1, Math.round(r.rating))) as 1 | 2 | 3 | 4 | 5;
+      starCounts[key] += 1;
+    }
+
+    const fitSources = [
+      ...reviews.map((r) => r.fitRating),
+      ...store.feedback.filter((f) => f.productId === productId).map((f) => f.fitRating),
+    ];
+    const totalFitReports = fitSources.length;
+    const tight = fitSources.filter((f) => f === 'Too Tight').length;
+    const right = fitSources.filter((f) => f === 'Just Right').length;
+    const loose = fitSources.filter((f) => f === 'Too Loose').length;
+
+    res.json({
+      productId,
+      averageRating: product.rating,
+      totalReviews: product.reviewCount,
+      starCounts,
+      fitBreakdown: {
+        tooTightPct: totalFitReports > 0 ? Math.round((tight / totalFitReports) * 100) : 0,
+        justRightPct: totalFitReports > 0 ? Math.round((right / totalFitReports) * 100) : 0,
+        tooLoosePct: totalFitReports > 0 ? Math.round((loose / totalFitReports) * 100) : 0,
+        totalFitReports,
+      },
+      reviews,
+    });
+  });
+
+  app.post('/api/products/:id/reviews', (req: Request, res: Response) => {
+    const store = getStore();
+    const productId = cleanText(req.params.id, 64);
+    const product = store.products.find((p) => p.id === productId);
+    if (!product) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+
+    const ratingRaw = Math.round(Number(req.body?.rating));
+    const fitRating = cleanText(req.body?.fitRating, 24) as FitRating;
+    const title = cleanText(req.body?.title, 80);
+    const comment = cleanText(req.body?.comment, 500);
+    const authorName = cleanText(req.body?.authorName, 50) || store.profile.name || 'Shopper';
+
+    if (Number.isNaN(ratingRaw) || ratingRaw < 1 || ratingRaw > 5) {
+      res.status(400).json({ error: 'Rating must be between 1 and 5 stars.' });
+      return;
+    }
+    if (!VALID_RATINGS.has(fitRating)) {
+      res.status(400).json({ error: 'Fit feedback must be Too Tight, Just Right, or Too Loose.' });
+      return;
+    }
+    if (title.length < 3) {
+      res.status(400).json({ error: 'Please add a short review headline (3+ characters).' });
+      return;
+    }
+    if (comment.length < 6) {
+      res.status(400).json({ error: 'Please share a brief review comment (6+ characters).' });
+      return;
+    }
+
+    const verifiedPurchase = store.orders.some(
+      (o) =>
+        o.status !== 'Cancelled' &&
+        o.items.some((item) => item.productId === productId)
+    );
+
+    const review = {
+      id: `rev-${crypto.randomBytes(4).toString('hex')}`,
+      productId,
+      authorName,
+      rating: ratingRaw,
+      fitRating,
+      title,
+      comment,
+      verifiedPurchase,
+      createdAt: new Date().toISOString(),
+    };
+
+    store.reviews.unshift(review);
+
+    // Update rolling product rating & reviewCount cleanly
+    const prevCount = Math.max(0, product.reviewCount);
+    const nextCount = prevCount + 1;
+    const nextRating = Math.round(((product.rating * prevCount + ratingRaw) / nextCount) * 10) / 10;
+    product.rating = Math.min(5, Math.max(1, nextRating));
+    product.reviewCount = nextCount;
+
+    saveStore(store);
+    res.status(201).json({ review, product });
+  });
+
   // Profile
   app.get('/api/profile', (_req: Request, res: Response) => {
     res.json({ profile: getStore().profile });
@@ -657,6 +979,17 @@ async function startServer() {
     const weightKg = Number(req.body?.weightKg);
     const preferredFit = cleanText(req.body?.preferredFit, 16) as PreferredFit;
     const name = cleanText(req.body?.name, 60) || store.profile.name;
+    const avatarGenderRaw = cleanText(req.body?.avatarGender, 16);
+    const avatarSkinToneRaw = cleanText(req.body?.avatarSkinTone, 16).toUpperCase();
+
+    const VALID_AVATAR_GENDERS = new Set(['Men', 'Women', 'Neutral']);
+    const VALID_SKIN_TONES = new Set([
+      '#F1D2BC',
+      '#E0B18A',
+      '#C68E63',
+      '#9C6440',
+      '#6B4128',
+    ]);
 
     if (Number.isNaN(heightCm) || heightCm < 140 || heightCm > 210) {
       res.status(400).json({ error: 'Height must be between 140 and 210 cm.' });
@@ -671,12 +1004,21 @@ async function startServer() {
       return;
     }
 
+    const avatarGender = VALID_AVATAR_GENDERS.has(avatarGenderRaw)
+      ? (avatarGenderRaw as 'Men' | 'Women' | 'Neutral')
+      : store.profile.avatarGender;
+    const avatarSkinTone = VALID_SKIN_TONES.has(avatarSkinToneRaw)
+      ? avatarSkinToneRaw
+      : store.profile.avatarSkinTone;
+
     store.profile = {
       ...store.profile,
       name,
       heightCm: Math.round(heightCm),
       weightKg: Math.round(weightKg),
       preferredFit,
+      ...(avatarGender ? { avatarGender } : {}),
+      ...(avatarSkinTone ? { avatarSkinTone } : {}),
       updatedAt: new Date().toISOString(),
     };
     saveStore(store);
@@ -901,6 +1243,54 @@ async function startServer() {
     res.json(computeCartResponse());
   });
 
+  // Coupons & Cart Suggestions
+  app.get('/api/coupons', (_req: Request, res: Response) => {
+    const cart = computeCartResponse();
+    const baseShipping =
+      cart.itemCount === 0 || cart.subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : FLAT_SHIPPING_FEE;
+    const coupons = evaluateAllCoupons(cart.items, cart.subtotal, baseShipping);
+    res.json({
+      coupons,
+      appliedCoupon: cart.appliedCoupon,
+      bestCouponCode: cart.bestCouponCode,
+    });
+  });
+
+  app.post('/api/cart/coupon', (req: Request, res: Response) => {
+    const store = getStore();
+    const code = cleanText(req.body?.code, 32).toUpperCase();
+    const coupon = STORE_COUPONS.find((c) => c.code === code);
+    if (!coupon) {
+      res.status(404).json({ error: `Coupon "${code || 'CODE'}" is not valid.` });
+      return;
+    }
+    const cart = computeCartResponse();
+    const baseShipping =
+      cart.itemCount === 0 || cart.subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : FLAT_SHIPPING_FEE;
+    const evaluation = evaluateCoupon(coupon, cart.items, cart.subtotal, baseShipping);
+    if (!evaluation.eligible) {
+      res.status(400).json({ error: evaluation.reason });
+      return;
+    }
+    store.appliedCoupon = coupon.code;
+    saveStore(store);
+    res.json({ cart: computeCartResponse(), message: `${coupon.code} applied!` });
+  });
+
+  app.delete('/api/cart/coupon', (_req: Request, res: Response) => {
+    const store = getStore();
+    store.appliedCoupon = null;
+    saveStore(store);
+    res.json({ cart: computeCartResponse() });
+  });
+
+  app.get('/api/cart/suggestions', (_req: Request, res: Response) => {
+    const cart = computeCartResponse();
+    res.json({
+      items: getCartUpsells(cart.items, FREE_SHIPPING_THRESHOLD, getStore(), 3),
+    });
+  });
+
   // Orders & Post-Order Fit Feedback
   app.get('/api/orders', (_req: Request, res: Response) => {
     const store = getStore();
@@ -947,6 +1337,12 @@ async function startServer() {
     for (const cartItem of store.cart) {
       const product = productById.get(cartItem.productId);
       if (!product) continue;
+      if (product.stock[cartItem.selectedSize] < cartItem.quantity) {
+        res.status(400).json({
+          error: `Only ${product.stock[cartItem.selectedSize]} left for ${product.title} (${cartItem.selectedSize}).`,
+        });
+        return;
+      }
       items.push({
         productId: product.id,
         title: product.title,
@@ -966,10 +1362,19 @@ async function startServer() {
       return;
     }
 
-    const subtotal = items.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
-    const shippingFee = subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : FLAT_SHIPPING_FEE;
-    const seq = store.orderSequence++;
+    const cartSummary = computeCartResponse();
+    // Atomically decrement product stock
+    for (const item of items) {
+      const product = productById.get(item.productId);
+      if (product) {
+        product.stock[item.selectedSize] = Math.max(
+          0,
+          product.stock[item.selectedSize] - item.quantity
+        );
+      }
+    }
 
+    const seq = store.orderSequence++;
     const order: Order = {
       id: `ord-${seq}`,
       orderNumber: `MYN-${seq}`,
@@ -979,9 +1384,11 @@ async function startServer() {
       postalCode,
       paymentMethod,
       items,
-      subtotal,
-      shippingFee,
-      total: subtotal + shippingFee,
+      subtotal: cartSummary.subtotal,
+      discountAmount: cartSummary.discountAmount,
+      couponCode: cartSummary.appliedCoupon,
+      shippingFee: cartSummary.shippingFee,
+      total: cartSummary.total,
       status: 'Confirmed',
       placedAt: new Date().toISOString(),
       feedbackSubmitted,
@@ -989,9 +1396,34 @@ async function startServer() {
 
     store.orders.unshift(order);
     store.cart = [];
+    store.appliedCoupon = null;
     saveStore(store);
 
     res.status(201).json({ order, cart: computeCartResponse() });
+  });
+
+  app.post('/api/orders/:id/cancel', (req: Request, res: Response) => {
+    const store = getStore();
+    const orderId = cleanText(req.params.id, 64);
+    const order = store.orders.find((o) => o.id === orderId);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (order.status === 'Cancelled') {
+      res.status(400).json({ error: 'Order is already cancelled.' });
+      return;
+    }
+    order.status = 'Cancelled';
+    const productById = new Map(store.products.map((p) => [p.id, p]));
+    for (const item of order.items) {
+      const product = productById.get(item.productId);
+      if (product) {
+        product.stock[item.selectedSize] += item.quantity;
+      }
+    }
+    saveStore(store);
+    res.json({ order, insights: buildInsights(store) });
   });
 
   app.post('/api/orders/:id/feedback', (req: Request, res: Response) => {

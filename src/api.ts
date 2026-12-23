@@ -1,15 +1,23 @@
 import type {
   AdminStatus,
+  AvatarGender,
   CartResponse,
   Category,
+  EvaluatedCoupon,
   FitRating,
   FitType,
   GarmentKind,
   Occasion,
   Order,
+  PincodeCheck,
   PopulatedOutfit,
   PreferredFit,
   Product,
+  ProductRecommendations,
+  ProductReview,
+  ProductReviewSummary,
+  RecommendedProduct,
+  SearchSuggestions,
   SizeCode,
   SizeRecommendation,
   StoreInsights,
@@ -55,6 +63,12 @@ export const api = {
     return request(`/api/products${query ? `?${query}` : ''}`);
   },
 
+  refreshCatalog(): Promise<{ synced: boolean; productsCount: number }> {
+    return request('/api/catalog/refresh', {
+      method: 'POST',
+    });
+  },
+
   getProfile(): Promise<{ profile: UserProfile }> {
     return request('/api/profile');
   },
@@ -64,6 +78,8 @@ export const api = {
     heightCm: number;
     weightKg: number;
     preferredFit: PreferredFit;
+    avatarGender?: AvatarGender;
+    avatarSkinTone?: string;
   }): Promise<{ profile: UserProfile }> {
     return request('/api/profile', {
       method: 'PUT',
@@ -183,6 +199,102 @@ export const api = {
     return request('/api/insights');
   },
 
+  getSearchSuggestions(q: string): Promise<SearchSuggestions> {
+    const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+    return request(`/api/search/suggest${qs}`);
+  },
+
+  getForYouRecommendations(limit = 6): Promise<{ items: RecommendedProduct[] }> {
+    return request(`/api/recommendations/for-you?limit=${limit}`);
+  },
+
+  getTrendingRecommendations(limit = 6): Promise<{ items: RecommendedProduct[] }> {
+    return request(`/api/recommendations/trending?limit=${limit}`);
+  },
+
+  getProductRecommendations(productId: string): Promise<ProductRecommendations> {
+    return request(`/api/products/${encodeURIComponent(productId)}/recommendations`);
+  },
+
+  getWishlist(): Promise<{ ids: string[]; products: Product[] }> {
+    return request('/api/wishlist');
+  },
+
+  toggleWishlist(
+    productId: string
+  ): Promise<{ saved: boolean; ids: string[]; products: Product[] }> {
+    return request('/api/wishlist/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ productId }),
+    });
+  },
+
+  getRecentlyViewed(): Promise<{ products: Product[] }> {
+    return request('/api/recently-viewed');
+  },
+
+  trackRecentlyViewed(productId: string): Promise<{ products: Product[] }> {
+    return request('/api/recently-viewed', {
+      method: 'POST',
+      body: JSON.stringify({ productId }),
+    });
+  },
+
+  checkPincode(code: string): Promise<PincodeCheck> {
+    return request(`/api/pincode/${encodeURIComponent(code.trim())}`);
+  },
+
+  getProductReviews(productId: string): Promise<ProductReviewSummary> {
+    return request(`/api/products/${encodeURIComponent(productId)}/reviews`);
+  },
+
+  submitProductReview(
+    productId: string,
+    payload: {
+      authorName: string;
+      rating: number;
+      fitRating: FitRating;
+      title: string;
+      comment: string;
+    }
+  ): Promise<{ review: ProductReview; product: Product }> {
+    return request(`/api/products/${encodeURIComponent(productId)}/reviews`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getCoupons(): Promise<{
+    coupons: EvaluatedCoupon[];
+    appliedCoupon: string | null;
+    bestCouponCode: string | null;
+  }> {
+    return request('/api/coupons');
+  },
+
+  applyCoupon(code: string): Promise<{ cart: CartResponse; message: string }> {
+    return request('/api/cart/coupon', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+  },
+
+  removeCoupon(): Promise<{ cart: CartResponse }> {
+    return request('/api/cart/coupon', {
+      method: 'DELETE',
+    });
+  },
+
+  getCartSuggestions(): Promise<{ items: RecommendedProduct[] }> {
+    return request('/api/cart/suggestions');
+  },
+
+  cancelOrder(orderId: string): Promise<{ order: Order; insights: StoreInsights }> {
+    return request(`/api/orders/${encodeURIComponent(orderId)}/cancel`, {
+      method: 'POST',
+    });
+  },
+
   getAdminStatus(token?: string | null): Promise<AdminStatus> {
     return request('/api/admin/status', {
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
@@ -221,6 +333,7 @@ export const api = {
   createCustomProduct(
     token: string,
     payload: {
+      sku?: string;
       title: string;
       brand: string;
       category: Category;
@@ -235,12 +348,46 @@ export const api = {
       garmentKind?: GarmentKind;
       imageUrl?: string;
       stock: Record<SizeCode, number>;
+      rating?: number;
+      reviewCount?: number;
       description: string;
       careNote: string;
     }
   ): Promise<{ product: Product }> {
     return request('/api/admin/products', {
       method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateAdminProduct(
+    token: string,
+    id: string,
+    payload: {
+      sku?: string;
+      title: string;
+      brand: string;
+      category: Category;
+      occasion: Occasion;
+      fitType: FitType;
+      price: number;
+      mrp: number;
+      fabric: string;
+      colorName: string;
+      colorHex: string;
+      accentHex: string;
+      garmentKind?: GarmentKind;
+      imageUrl?: string;
+      stock: Record<SizeCode, number>;
+      rating?: number;
+      reviewCount?: number;
+      description: string;
+      careNote: string;
+    }
+  ): Promise<{ product: Product }> {
+    return request(`/api/admin/products/${encodeURIComponent(id)}`, {
+      method: 'PUT',
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify(payload),
     });

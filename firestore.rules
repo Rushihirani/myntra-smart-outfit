@@ -1,0 +1,207 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net — default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidProductId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'rushihi3650@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidStockMap(stock) {
+      return stock is map
+        && stock.keys().hasAll(['S', 'M', 'L', 'XL'])
+        && stock.keys().hasOnly(['S', 'M', 'L', 'XL'])
+        && stock.S is int && stock.S >= 0 && stock.S <= 999
+        && stock.M is int && stock.M >= 0 && stock.M <= 999
+        && stock.L is int && stock.L >= 0 && stock.L <= 999
+        && stock.XL is int && stock.XL >= 0 && stock.XL <= 999
+        && (stock.S + stock.M + stock.L + stock.XL) > 0;
+    }
+
+    function isValidImageUrl(url) {
+      return url is string && url.size() <= 500 && (
+        url == '' ||
+        url.matches('^https://[^\\s]+$') ||
+        url.matches('^/src/assets/[A-Za-z0-9/_\\-.]+$')
+      );
+    }
+
+    function isValidProduct(data, productId) {
+      return data.keys().hasAll([
+          'id', 'sku', 'title', 'brand', 'category', 'occasion', 'fitType',
+          'garmentKind', 'price', 'mrp', 'fabric', 'colorName', 'colorHex',
+          'accentHex', 'imageUrl', 'hasUploadedImage', 'stock', 'rating',
+          'reviewCount', 'description', 'careNote', 'isCustom',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'sku', 'title', 'brand', 'category', 'occasion', 'fitType',
+          'garmentKind', 'price', 'mrp', 'fabric', 'colorName', 'colorHex',
+          'accentHex', 'imageUrl', 'hasUploadedImage', 'stock', 'rating',
+          'reviewCount', 'description', 'careNote', 'isCustom',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidProductId(data.id)
+        && data.id == productId
+        && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 28 && data.sku.matches('^[A-Z0-9_\\-]+$')
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 90
+        && data.brand is string && data.brand.size() >= 2 && data.brand.size() <= 50
+        && data.category in ['Top', 'Bottom', 'Footwear', 'Accessory']
+        && data.occasion in ['Casual', 'Ethnic', 'Party', 'Office']
+        && data.fitType in ['Runs Small', 'True to Size', 'Runs Large']
+        && data.garmentKind in [
+          'overshirt', 'kurta', 'blazer', 'shirt', 'knit', 'tshirt',
+          'trouser', 'denim', 'churidar', 'skirt',
+          'loafer', 'sneaker', 'jutti',
+          'watch', 'belt', 'tote'
+        ]
+        && data.price is number && data.price >= 99 && data.price <= 500000
+        && data.mrp is number && data.mrp >= data.price && data.mrp <= 500000
+        && data.fabric is string && data.fabric.size() >= 1 && data.fabric.size() <= 80
+        && data.colorName is string && data.colorName.size() >= 1 && data.colorName.size() <= 40
+        && data.colorHex is string && data.colorHex.size() == 7 && data.colorHex.matches('^#[0-9a-fA-F]{6}$')
+        && data.accentHex is string && data.accentHex.size() == 7 && data.accentHex.matches('^#[0-9a-fA-F]{6}$')
+        && isValidImageUrl(data.imageUrl)
+        && data.hasUploadedImage is bool
+        && isValidStockMap(data.stock)
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.reviewCount is int && data.reviewCount >= 0 && data.reviewCount <= 100000
+        && data.description is string && data.description.size() <= 400
+        && data.careNote is string && data.careNote.size() <= 160
+        && data.isCustom is bool
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 && data.createdByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductImage(data, productId) {
+      return data.keys().hasAll(['productId', 'dataUrl', 'mimeType', 'uploadedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'dataUrl', 'mimeType', 'uploadedByUid', 'createdAt', 'updatedAt'])
+        && isValidProductId(data.productId)
+        && data.productId == productId
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        && data.dataUrl is string && data.dataUrl.size() >= 32 && data.dataUrl.size() <= 350000
+        && data.dataUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        && data.uploadedByUid is string && data.uploadedByUid.size() >= 1 && data.uploadedByUid.size() <= 128 && data.uploadedByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCatalogDeletion(data, productId) {
+      return data.keys().hasAll(['productId', 'deletedByUid', 'deletedAt'])
+        && data.keys().hasOnly(['productId', 'deletedByUid', 'deletedAt'])
+        && isValidProductId(data.productId)
+        && data.productId == productId
+        && data.deletedByUid is string && data.deletedByUid.size() >= 1 && data.deletedByUid.size() <= 128 && data.deletedByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.deletedAt is timestamp;
+    }
+
+    // --- Public Catalog Records (Admin-Managed, Shopper-Readable) ---
+    match /products/{productId} {
+      allow get: if isValidProductId(productId);
+      allow list: if resource.data.price >= 0;
+
+      allow create: if isAdmin()
+        && isValidProductId(productId)
+        && isValidProduct(incoming(), productId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidProductId(productId)
+        && isValidProduct(incoming(), productId)
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'sku', 'title', 'brand', 'category', 'occasion', 'fitType',
+          'garmentKind', 'price', 'mrp', 'fabric', 'colorName', 'colorHex',
+          'accentHex', 'imageUrl', 'hasUploadedImage', 'stock', 'rating',
+          'reviewCount', 'description', 'careNote', 'isCustom', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidProductId(productId);
+    }
+
+    // --- Compressed Uploaded Product Photos (One doc per product, no listing) ---
+    match /productImages/{productId} {
+      allow get: if isValidProductId(productId);
+      allow list: if false;
+
+      allow create: if isAdmin()
+        && isValidProductId(productId)
+        && isValidProductImage(incoming(), productId)
+        && incoming().uploadedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidProductId(productId)
+        && isValidProductImage(incoming(), productId)
+        && incoming().productId == existing().productId
+        && incoming().uploadedByUid == existing().uploadedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['dataUrl', 'mimeType', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidProductId(productId);
+    }
+
+    // --- Permanent Deletion Tombstones for Seeded Products ---
+    match /catalogDeletions/{productId} {
+      allow get: if isValidProductId(productId);
+      allow list: if resource.data.productId >= '';
+
+      allow create: if isAdmin()
+        && isValidProductId(productId)
+        && isValidCatalogDeletion(incoming(), productId)
+        && incoming().deletedByUid == request.auth.uid
+        && incoming().deletedAt == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidProductId(productId);
+    }
+
+    // --- Admin Allowlist (Managed exclusively out-of-band) ---
+    match /admins/{adminUid} {
+      allow get: if (isSignedIn() && isValidId(adminUid) && request.auth.uid == adminUid) || isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { BrandMark } from './BrandMark.tsx';
 import type { ActiveTab } from './Header.tsx';
 
 interface FooterProps {
@@ -8,13 +9,16 @@ export function Footer({ onSelectTab }: FooterProps) {
   return (
     <footer className="mt-14 border-t border-[#E4E4E7] bg-white sm:mt-16">
       <div className="mx-auto flex max-w-[1320px] flex-col justify-between gap-6 px-4 py-9 sm:flex-row sm:items-center sm:px-6 lg:px-8">
-        <div>
-          <div className="font-editorial text-lg font-bold tracking-[-0.025em] text-[#111113]">
-            Myntra Atelier
+        <div className="flex items-start gap-3">
+          <BrandMark className="mt-0.5 h-7 w-7" />
+          <div>
+            <div className="font-editorial text-lg font-bold leading-tight tracking-[-0.025em] text-[#111113]">
+              Myntra Atelier
+            </div>
+            <p className="mt-1 text-xs text-[#5C5C66]">
+              Smart Outfit Builder &amp; Size-Confidence Storefront · Hackathon prototype (not an official Myntra site).
+            </p>
           </div>
-          <p className="mt-1 text-xs text-[#5C5C66]">
-            Smart Outfit Builder &amp; Deterministic Size-Confidence Storefront.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-6 text-xs font-medium text-[#5C5C66]">

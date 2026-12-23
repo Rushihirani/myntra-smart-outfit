@@ -16,6 +16,7 @@ interface InsightsSectionProps {
     }
   ) => Promise<void>;
   onOpenOutfitBySlug: (slug: string) => void;
+  onCancelOrder: (orderId: string) => Promise<void>;
 }
 
 const FIT_RATINGS: FitRating[] = ['Too Tight', 'Just Right', 'Too Loose'];
@@ -34,6 +35,7 @@ export function InsightsSection({
   insights,
   onSubmitFeedback,
   onOpenOutfitBySlug,
+  onCancelOrder,
 }: InsightsSectionProps) {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [rating, setRating] = useState<FitRating>('Just Right');
@@ -41,6 +43,8 @@ export function InsightsSection({
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   const openForm = (orderId: string, productId: string) => {
     const key = `${orderId}:${productId}`;
@@ -346,10 +350,64 @@ export function InsightsSection({
                   <span aria-hidden="true">·</span>
                   <span>{formatShortDate(order.placedAt)}</span>
                   <span aria-hidden="true">·</span>
-                  <span>{order.status}</span>
+                  <span
+                    className={
+                      order.status === 'Cancelled'
+                        ? 'font-medium text-[#C81E51]'
+                        : 'text-[#15803D]'
+                    }
+                  >
+                    {order.status}
+                  </span>
+                  {order.couponCode && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono text-[#15803D]">
+                        {order.couponCode} (−{formatINR(order.discountAmount ?? 0)})
+                      </span>
+                    </>
+                  )}
                 </div>
-                <div className="font-mono font-medium text-[#111113] tabular-nums">
-                  {formatINR(order.total)} · {order.paymentMethod}
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="font-mono font-medium text-[#111113] tabular-nums">
+                    {formatINR(order.total)} · {order.paymentMethod}
+                  </span>
+                  {order.status !== 'Cancelled' &&
+                    (confirmCancelId === order.id ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={cancellingId === order.id}
+                          onClick={async () => {
+                            setCancellingId(order.id);
+                            try {
+                              await onCancelOrder(order.id);
+                              setConfirmCancelId(null);
+                            } finally {
+                              setCancellingId(null);
+                            }
+                          }}
+                          className="cursor-pointer bg-[#C81E51] px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50"
+                        >
+                          {cancellingId === order.id ? 'Cancelling…' : 'Confirm'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmCancelId(null)}
+                          className="cursor-pointer text-[11px] text-[#5C5C66] hover:text-[#111113]"
+                        >
+                          Keep
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmCancelId(order.id)}
+                        className="cursor-pointer text-[11px] font-medium text-[#5C5C66] underline underline-offset-2 hover:text-[#C81E51]"
+                      >
+                        Cancel
+                      </button>
+                    ))}
                 </div>
               </div>
 

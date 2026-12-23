@@ -1,0 +1,289 @@
+{
+  "entities": {
+    "ProductRecord": {
+      "title": "ProductRecord",
+      "description": "Catalog item created or customized permanently by the store administrator.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable document ID matching the Firestore path.",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sku": {
+          "type": "string",
+          "description": "Store SKU identifier.",
+          "minLength": 2,
+          "maxLength": 28,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Product display title.",
+          "minLength": 3,
+          "maxLength": 90
+        },
+        "brand": {
+          "type": "string",
+          "description": "Brand or label name.",
+          "minLength": 2,
+          "maxLength": 50
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Top", "Bottom", "Footwear", "Accessory"]
+        },
+        "occasion": {
+          "type": "string",
+          "enum": ["Casual", "Ethnic", "Party", "Office"]
+        },
+        "fitType": {
+          "type": "string",
+          "enum": ["Runs Small", "True to Size", "Runs Large"]
+        },
+        "garmentKind": {
+          "type": "string",
+          "enum": [
+            "overshirt",
+            "kurta",
+            "blazer",
+            "shirt",
+            "knit",
+            "tshirt",
+            "trouser",
+            "denim",
+            "churidar",
+            "skirt",
+            "loafer",
+            "sneaker",
+            "jutti",
+            "watch",
+            "belt",
+            "tote"
+          ]
+        },
+        "price": {
+          "type": "number",
+          "description": "Selling price in INR (99 to 500000)."
+        },
+        "mrp": {
+          "type": "number",
+          "description": "Maximum retail price in INR (must be >= price)."
+        },
+        "fabric": {
+          "type": "string",
+          "description": "Material or fabric description.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "colorName": {
+          "type": "string",
+          "description": "Display name of the primary colorway.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "colorHex": {
+          "type": "string",
+          "description": "Primary hex color code.",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "accentHex": {
+          "type": "string",
+          "description": "Accent hex color code.",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Optional external HTTPS or local static asset image path.",
+          "maxLength": 500
+        },
+        "hasUploadedImage": {
+          "type": "boolean",
+          "description": "True when an uploaded compressed photo is saved in /productImages/{productId}."
+        },
+        "stock": {
+          "type": "object",
+          "description": "Available stock map keyed by S, M, L, XL (each 0 to 999)."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Display rating between 1 and 5."
+        },
+        "reviewCount": {
+          "type": "number",
+          "description": "Total review count between 0 and 100000."
+        },
+        "description": {
+          "type": "string",
+          "description": "Product description text.",
+          "maxLength": 400
+        },
+        "careNote": {
+          "type": "string",
+          "description": "Garment care instructions.",
+          "maxLength": 160
+        },
+        "isCustom": {
+          "type": "boolean",
+          "description": "True for admin-created products; false for overridden seeded products."
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin who created this record.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        }
+      },
+      "required": [
+        "id",
+        "sku",
+        "title",
+        "brand",
+        "category",
+        "occasion",
+        "fitType",
+        "garmentKind",
+        "price",
+        "mrp",
+        "fabric",
+        "colorName",
+        "colorHex",
+        "accentHex",
+        "imageUrl",
+        "hasUploadedImage",
+        "stock",
+        "rating",
+        "reviewCount",
+        "description",
+        "careNote",
+        "isCustom",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductImage": {
+      "title": "ProductImage",
+      "description": "Compressed WebP or JPEG product photo stored permanently outside catalog listing documents.",
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "description": "Product ID matching document path.",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dataUrl": {
+          "type": "string",
+          "description": "Compressed base64 image data URL (max 350KB).",
+          "minLength": 32,
+          "maxLength": 350000,
+          "pattern": "^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$"
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp"]
+        },
+        "uploadedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin who uploaded the photo.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "productId",
+        "dataUrl",
+        "mimeType",
+        "uploadedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CatalogDeletion": {
+      "title": "CatalogDeletion",
+      "description": "Tombstone marking a default seeded product as permanently removed by an admin.",
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deletedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["productId", "deletedByUid", "deletedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Allowlisted store administrator UID document managed outside the client SDK.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["email", "role"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/ProductRecord" },
+      "description": "Publicly readable catalog records managed exclusively by verified store administrators."
+    },
+    "/productImages/{productId}": {
+      "schema": { "$ref": "#/entities/ProductImage" },
+      "description": "Compressed uploaded photos for products, fetched individually by productId."
+    },
+    "/catalogDeletions/{productId}": {
+      "schema": { "$ref": "#/entities/CatalogDeletion" },
+      "description": "Permanent deletion tombstones for seeded catalog items removed by administrators."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Read-restricted admin role documents managed solely out-of-band."
+    }
+  }
+}

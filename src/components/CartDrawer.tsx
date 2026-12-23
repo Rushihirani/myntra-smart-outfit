@@ -1,16 +1,27 @@
-import { CheckCircle2, Minus, Plus, Trash2, X } from 'lucide-react';
-import { useState } from 'react';
+import { CheckCircle2, Minus, Plus, Tag, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { api } from '../api.ts';
 import { formatINR } from '../format.ts';
-import type { CartResponse, Order } from '../types.ts';
+import type {
+  CartResponse,
+  EvaluatedCoupon,
+  Order,
+  Product,
+  RecommendedProduct,
+  SizeCode,
+} from '../types.ts';
 import { GarmentVisual } from './GarmentVisual.tsx';
 
 interface CartDrawerProps {
   open: boolean;
   cart: CartResponse;
   defaultCustomerName: string;
+  recommendedSize: SizeCode | null;
   onClose: () => void;
   onUpdateQty: (id: string, quantity: number) => Promise<void>;
   onRemoveItem: (id: string) => Promise<void>;
+  onCartUpdated: (cart: CartResponse) => void;
+  onQuickAddProduct: (product: Product, size: SizeCode) => Promise<void>;
   onPlaceOrder: (payload: {
     customerName: string;
     phone: string;
@@ -21,13 +32,18 @@ interface CartDrawerProps {
   onGoToFeedback: () => void;
 }
 
+const SIZES: SizeCode[] = ['S', 'M', 'L', 'XL'];
+
 export function CartDrawer({
   open,
   cart,
   defaultCustomerName,
+  recommendedSize,
   onClose,
   onUpdateQty,
   onRemoveItem,
+  onCartUpdated,
+  onQuickAddProduct,
   onPlaceOrder,
   onGoToFeedback,
 }: CartDrawerProps) {
@@ -41,6 +57,29 @@ export function CartDrawer({
   const [error, setError] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
 
+  // Coupons & Upsell Suggestions
+  const [coupons, setCoupons] = useState<EvaluatedCoupon[]>([]);
+  const [couponInput, setCouponInput] = useState('');
+  const [couponMsg, setCouponMsg] = useState<{ text: string; isError: boolean } | null>(null);
+  const [showCoupons, setShowCoupons] = useState(false);
+  const [upsells, setUpsells] = useState<RecommendedProduct[]>([]);
+  const [addingUpsellId, setAddingUpsellId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || step !== 'bag') return;
+    let active = true;
+    Promise.all([api.getCoupons(), api.getCartSuggestions()])
+      .then(([couponRes, upsellRes]) => {
+        if (!active) return;
+        setCoupons(couponRes.coupons);
+        setUpsells(upsellRes.items);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open, step, cart.subtotal, cart.itemCount, cart.appliedCoupon]);
+
   if (!open) return null;
 
   const remainingFreeShipping = Math.max(0, cart.freeShippingThreshold - cart.subtotal);
@@ -48,8 +87,50 @@ export function CartDrawer({
 
   const handleClose = () => {
     setError(null);
+    setCouponMsg(null);
     if (step === 'confirmed') setStep('bag');
     onClose();
+  };
+
+  const handleApplyCoupon = async (code: string) => {
+    const clean = code.trim().toUpperCase();
+    if (!clean) return;
+    setCouponMsg(null);
+    try {
+      const res = await api.applyCoupon(clean);
+      onCartUpdated(res.cart);
+      setCouponInput('');
+      setCouponMsg({ text: res.message, isError: false });
+      setShowCoupons(false);
+    } catch (err) {
+      setCouponMsg({
+        text: err instanceof Error ? err.message : 'Unable to apply coupon.',
+        isError: true,
+      });
+    }
+  };
+
+  const handleRemoveCoupon = async () => {
+    setCouponMsg(null);
+    try {
+      const res = await api.removeCoupon();
+      onCartUpdated(res.cart);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleUpsellAdd = async (product: Product) => {
+    const chosen =
+      recommendedSize && product.stock[recommendedSize] > 0
+        ? recommendedSize
+        : SIZES.find((s) => product.stock[s] > 0) ?? 'M';
+    setAddingUpsellId(product.id);
+    try {
+      await onQuickAddProduct(product, chosen);
+    } finally {
+      setAddingUpsellId(null);
+    }
   };
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
@@ -134,7 +215,10 @@ export function CartDrawer({
 
                 <div className="mt-4 space-y-2 border-t border-[#E4E4E7] pt-3 text-xs">
                   {confirmedOrder.items.map((item) => (
-                    <div key={`${item.productId}-${item.selectedSize}`} className="flex justify-between gap-2">
+                    <div
+                      key={`${item.productId}-${item.selectedSize}`}
+                      className="flex justify-between gap-2"
+                    >
                       <span className="text-[#111113]">
                         {item.quantity} × {item.title} ({item.selectedSize})
                       </span>
@@ -143,6 +227,14 @@ export function CartDrawer({
                       </span>
                     </div>
                   ))}
+                  {Boolean(confirmedOrder.discountAmount && confirmedOrder.discountAmount > 0) && (
+                    <div className="flex justify-between text-[#15803D]">
+                      <span>Coupon ({confirmedOrder.couponCode})</span>
+                      <span className="font-mono tabular-nums">
+                        −{formatINR(confirmedOrder.discountAmount ?? 0)}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between border-t border-[#E4E4E7] pt-2 font-semibold text-[#111113]">
                     <span>Total Paid</span>
                     <span className="font-mono tabular-nums">{formatINR(confirmedOrder.total)}</span>
@@ -246,7 +338,7 @@ export function CartDrawer({
                           : 'border-[#E4E4E7] bg-white text-[#111113] hover:border-[#111113]'
                       }`}
                     >
-                      {method === 'COD' ? 'COD' : method}
+                      {method}
                     </button>
                   ))}
                 </div>
@@ -255,7 +347,7 @@ export function CartDrawer({
               {error && <p className="text-xs text-[#C81E51]">{error}</p>}
             </form>
           ) : cart.items.length === 0 ? (
-            <div className="py-16 text-center">
+            <div className="py-12 text-center">
               <p className="font-editorial text-xl font-semibold text-[#111113]">
                 Your bag is empty
               </p>
@@ -283,6 +375,7 @@ export function CartDrawer({
                 </div>
               </div>
 
+              {/* Cart Items */}
               <div className="divide-y divide-[#E4E4E7]">
                 {cart.items.map((item) => (
                   <div key={item.id} className="flex gap-3.5 py-4">
@@ -351,6 +444,151 @@ export function CartDrawer({
                   </div>
                 ))}
               </div>
+
+              {/* Coupons & Offers Panel */}
+              <div className="mt-5 border-t border-[#E4E4E7] pt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111113]">
+                    <Tag className="h-3.5 w-3.5 text-[#C81E51]" aria-hidden="true" />
+                    <span>Coupons &amp; Offers</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowCoupons((v) => !v)}
+                    className="cursor-pointer text-xs font-medium text-[#C81E51] hover:underline"
+                  >
+                    {showCoupons ? 'Hide offers' : `View offers (${coupons.length})`}
+                  </button>
+                </div>
+
+                {cart.appliedCoupon ? (
+                  <div className="mt-2.5 flex items-center justify-between border border-[#15803D]/40 bg-[#F0FDF4] px-3 py-2 text-xs">
+                    <div>
+                      <span className="font-mono font-semibold text-[#15803D]">
+                        {cart.appliedCoupon}
+                      </span>
+                      <span className="ml-2 text-[#166534]">
+                        Saved {formatINR(cart.discountAmount)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRemoveCoupon}
+                      className="cursor-pointer text-xs font-medium text-[#166534] underline"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mt-2.5 flex gap-2">
+                    <input
+                      type="text"
+                      value={couponInput}
+                      onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                      placeholder={cart.bestCouponCode ? `Try ${cart.bestCouponCode}` : 'Enter code'}
+                      aria-label="Coupon code"
+                      className="h-9 flex-1 border border-[#E4E4E7] bg-[#FBFBFB] px-3 font-mono text-xs uppercase focus:border-[#111113] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleApplyCoupon(couponInput || cart.bestCouponCode || '')}
+                      className="h-9 cursor-pointer border border-[#111113] px-3.5 text-xs font-medium text-[#111113] hover:bg-[#111113] hover:text-white"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                )}
+
+                {couponMsg && (
+                  <p
+                    className={`mt-1.5 text-xs ${
+                      couponMsg.isError ? 'text-[#C81E51]' : 'text-[#15803D]'
+                    }`}
+                  >
+                    {couponMsg.text}
+                  </p>
+                )}
+
+                {showCoupons && (
+                  <div className="mt-3 space-y-2">
+                    {coupons.map((c) => (
+                      <div
+                        key={c.code}
+                        className="flex items-start justify-between gap-3 border border-[#E4E4E7] bg-[#FBFBFB] p-2.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono font-semibold text-[#111113]">{c.code}</span>
+                            {c.isBest && (
+                              <span className="text-[10px] font-medium text-[#15803D]">
+                                · Best deal
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[#5C5C66]">{c.description}</div>
+                          <div
+                            className={`mt-0.5 text-[10.5px] ${
+                              c.eligible ? 'text-[#15803D]' : 'text-[#8E8E98]'
+                            }`}
+                          >
+                            {c.reason}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!c.eligible}
+                          onClick={() => handleApplyCoupon(c.code)}
+                          className="cursor-pointer border border-[#111113] px-2.5 py-1 text-[11px] font-medium text-[#111113] hover:bg-[#111113] hover:text-white disabled:cursor-not-allowed disabled:opacity-35 shrink-0"
+                        >
+                          Apply
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Smart Bag Upsells */}
+              {upsells.length > 0 && (
+                <div className="mt-5 border-t border-[#E4E4E7] pt-4">
+                  <div className="text-xs font-semibold text-[#111113]">
+                    Complete Your Bag
+                  </div>
+                  <div className="mt-3 space-y-2.5">
+                    {upsells.map(({ product, reason }) => (
+                      <div
+                        key={product.id}
+                        className="flex items-center justify-between gap-3 border border-[#E4E4E7] p-2"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="w-11 shrink-0 overflow-hidden bg-[#F3F3F5]">
+                            <GarmentVisual product={product} className="aspect-[3/4] w-full" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="truncate text-[10px] font-medium text-[#C81E51]">
+                              {reason}
+                            </div>
+                            <div className="truncate text-xs font-semibold text-[#111113]">
+                              {product.title}
+                            </div>
+                            <div className="font-mono text-[11px] text-[#5C5C66] tabular-nums">
+                              {formatINR(product.price)}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={addingUpsellId === product.id}
+                          onClick={() => handleUpsellAdd(product)}
+                          className="h-8 cursor-pointer border border-[#111113] px-2.5 text-[11px] font-medium text-[#111113] hover:bg-[#111113] hover:text-white disabled:opacity-50 shrink-0"
+                        >
+                          {addingUpsellId === product.id ? 'Adding…' : '+ Add'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -363,6 +601,12 @@ export function CartDrawer({
                 <span>Subtotal</span>
                 <span className="font-mono tabular-nums">{formatINR(cart.subtotal)}</span>
               </div>
+              {cart.discountAmount > 0 && cart.appliedCoupon && (
+                <div className="flex justify-between text-[#15803D]">
+                  <span>Coupon ({cart.appliedCoupon})</span>
+                  <span className="font-mono tabular-nums">−{formatINR(cart.discountAmount)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-[#5C5C66]">
                 <span>Shipping</span>
                 <span className="font-mono tabular-nums">

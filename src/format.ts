@@ -32,7 +32,8 @@ export function safeImageSrc(url?: string): string | undefined {
   if (
     /^\/api\/uploads\/[a-f0-9]{16,32}\.(jpg|png|webp)$/.test(trimmed) ||
     (trimmed.startsWith('/src/assets/') && !trimmed.includes('..')) ||
-    trimmed.startsWith('https://')
+    trimmed.startsWith('https://') ||
+    /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
   ) {
     return trimmed;
   }

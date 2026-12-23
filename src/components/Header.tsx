@@ -1,5 +1,6 @@
-import { Menu, ShoppingBag, X } from 'lucide-react';
+import { Heart, Menu, ShoppingBag, X } from 'lucide-react';
 import { useState } from 'react';
+import { BrandMark } from './BrandMark.tsx';
 
 export type ActiveTab = 'catalog' | 'lookbook' | 'sizing' | 'insights' | 'admin';
 
@@ -7,7 +8,9 @@ interface HeaderProps {
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
   cartCount: number;
+  wishlistCount: number;
   onOpenCart: () => void;
+  onOpenWishlist: () => void;
 }
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
@@ -18,7 +21,14 @@ const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
   { id: 'admin', label: 'Admin' },
 ];
 
-export function Header({ activeTab, onSelectTab, cartCount, onOpenCart }: HeaderProps) {
+export function Header({
+  activeTab,
+  onSelectTab,
+  cartCount,
+  wishlistCount,
+  onOpenCart,
+  onOpenWishlist,
+}: HeaderProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const handleNav = (id: ActiveTab) => {
@@ -34,12 +44,15 @@ export function Header({ activeTab, onSelectTab, cartCount, onOpenCart }: Header
         <button
           type="button"
           onClick={() => handleNav('catalog')}
-          className="font-editorial cursor-pointer text-[19px] font-bold tracking-[-0.03em] text-[#111113] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C81E51] sm:text-[21px]"
+          className="inline-flex cursor-pointer items-center gap-2.5 text-left whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C81E51]"
         >
-          Myntra Atelier
+          <BrandMark className="h-7 w-7" />
+          <span className="font-editorial text-[19px] font-bold tracking-[-0.03em] text-[#111113] sm:text-[21px]">
+            Myntra Atelier
+          </span>
         </button>
 
-        {/* Zone 2: 4 Single-line Navigation Links */}
+        {/* Zone 2: Single-line Navigation Links */}
         <nav
           className="hidden md:flex items-center gap-5 lg:gap-8"
           aria-label="Primary navigation"
@@ -63,8 +76,24 @@ export function Header({ activeTab, onSelectTab, cartCount, onOpenCart }: Header
           })}
         </nav>
 
-        {/* Zone 3: 1 Primary Action */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        {/* Zone 3: Wishlist & Bag Actions */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenWishlist}
+            className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 border border-[#E4E4E7] bg-white px-2.5 py-2 text-xs font-medium text-[#111113] transition-colors hover:border-[#111113] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C81E51] sm:px-3"
+            aria-label={`Open wishlist with ${wishlistCount} saved items`}
+            title="Wishlist"
+          >
+            <Heart
+              className={`h-3.5 w-3.5 ${
+                wishlistCount > 0 ? 'fill-[#C81E51] text-[#C81E51]' : 'text-[#111113]'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="font-mono tabular-nums">{wishlistCount}</span>
+          </button>
+
           <button
             type="button"
             onClick={onOpenCart}

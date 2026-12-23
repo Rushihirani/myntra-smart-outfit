@@ -8,6 +8,7 @@ import type {
   Outfit,
   PopulatedOutfit,
   Product,
+  ProductReview,
   StoreInsights,
   UserProfile,
 } from '../src/types.ts';
@@ -34,6 +35,12 @@ export interface DatabaseState {
   feedback: FitFeedback[];
   orderSequence: number;
   adminCredential?: AdminCredential | null;
+  wishlist: string[];
+  recentlyViewed: string[];
+  reviews: ProductReview[];
+  appliedCoupon: string | null;
+  seededPracticePackV2Applied?: boolean;
+  seededRealPhotosV3Applied?: boolean;
 }
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -56,16 +63,99 @@ function assertInsideDataDir(targetPath: string): void {
   }
 }
 
+function createInitialReviews(products: Product[]): ProductReview[] {
+  const picks = products.slice(0, 6);
+  const templates: Array<{
+    authorName: string;
+    rating: number;
+    fitRating: 'Too Tight' | 'Just Right' | 'Too Loose';
+    title: string;
+    comment: string;
+    daysAgo: number;
+  }> = [
+    {
+      authorName: 'Ananya Verma',
+      rating: 5,
+      fitRating: 'Just Right',
+      title: 'Fabric drapes cleanly',
+      comment: 'Followed the size advisor suggestion and it fit comfortably across the shoulders without pulling.',
+      daysAgo: 4,
+    },
+    {
+      authorName: 'Kabir Nair',
+      rating: 4,
+      fitRating: 'Just Right',
+      title: 'Easy everyday styling',
+      comment: 'Stitching and finish feel solid for the price. Pairs nicely with tapered trousers.',
+      daysAgo: 9,
+    },
+    {
+      authorName: 'Meera Joshi',
+      rating: 5,
+      fitRating: 'Too Loose',
+      title: 'Slightly roomy silhouette',
+      comment: 'Looks great layered over a crisp tee. Size down one if you prefer a sharp slim fit.',
+      daysAgo: 12,
+    },
+    {
+      authorName: 'Vikram Rao',
+      rating: 4,
+      fitRating: 'Just Right',
+      title: 'True to shade shown',
+      comment: 'Color matches the studio view closely and held up well after the first gentle wash.',
+      daysAgo: 16,
+    },
+    {
+      authorName: 'Devika Iyer',
+      rating: 5,
+      fitRating: 'Just Right',
+      title: 'Worth keeping for events',
+      comment: 'Lightweight and breathable even during long evenings. Delivery arrived ahead of schedule.',
+      daysAgo: 21,
+    },
+    {
+      authorName: 'Arjun Kulkarni',
+      rating: 4,
+      fitRating: 'Too Tight',
+      title: 'Trim cut — size up if between',
+      comment: 'Very sharp finishing, though slightly snug around the chest if you prefer extra room.',
+      daysAgo: 25,
+    },
+  ];
+
+  return picks.map((product, idx) => {
+    const t = templates[idx % templates.length];
+    return {
+      id: `rev-seed-${idx + 1}`,
+      productId: product.id,
+      authorName: t.authorName,
+      rating: t.rating,
+      fitRating: t.fitRating,
+      title: t.title,
+      comment: t.comment,
+      verifiedPurchase: true,
+      createdAt: new Date(Date.now() - t.daysAgo * 86400 * 1000).toISOString(),
+    };
+  });
+}
+
 function createInitialState(): DatabaseState {
+  const products = structuredClone(SEED_PRODUCTS);
   return {
     profile: structuredClone(SEED_PROFILE),
-    products: structuredClone(SEED_PRODUCTS),
+    products,
     outfits: structuredClone(SEED_OUTFITS),
     cart: [],
     orders: structuredClone(SEED_ORDERS),
     feedback: structuredClone(SEED_FEEDBACK),
     orderSequence: 1042,
     adminCredential: null,
+    wishlist: [],
+    recentlyViewed: [],
+    reviews: createInitialReviews(products),
+    appliedCoupon: null,
+    seededPracticePackV2Applied: true,
+    seededRealPhotosV3Applied: true,
   };
 }
 
@@ -84,9 +174,52 @@ export function getStore(): DatabaseState {
   if (fs.existsSync(STORE_PATH)) {
     try {
       const raw = fs.readFileSync(STORE_PATH, 'utf-8');
-      const parsed = JSON.parse(raw) as DatabaseState;
+      const parsed = JSON.parse(raw) as Partial<DatabaseState>;
       if (parsed && Array.isArray(parsed.products) && Array.isArray(parsed.outfits)) {
-        cachedState = parsed;
+        const existingIds = new Set(parsed.products.map((p) => p.id));
+        let mergedProducts = parsed.products;
+        let migratedPack = Boolean(parsed.seededPracticePackV2Applied);
+        if (!migratedPack) {
+          const additions = SEED_PRODUCTS.filter((sp) => !existingIds.has(sp.id)).map((sp) =>
+            structuredClone(sp)
+          );
+          if (additions.length > 0) {
+            mergedProducts = [...parsed.products, ...additions];
+          }
+          migratedPack = true;
+        }
+        let migratedPhotos = Boolean(parsed.seededRealPhotosV3Applied);
+        let shouldPersist = !parsed.seededPracticePackV2Applied;
+        if (!migratedPhotos) {
+          const seedById = new Map(SEED_PRODUCTS.map((sp) => [sp.id, sp]));
+          mergedProducts = mergedProducts.map((p) => {
+            if (!p.imageUrl && !p.isCustom) {
+              const seedMatch = seedById.get(p.id);
+              if (seedMatch?.imageUrl) {
+                shouldPersist = true;
+                return { ...p, imageUrl: seedMatch.imageUrl };
+              }
+            }
+            return p;
+          });
+          migratedPhotos = true;
+          shouldPersist = true;
+        }
+        cachedState = {
+          ...(parsed as DatabaseState),
+          products: mergedProducts,
+          wishlist: Array.isArray(parsed.wishlist) ? parsed.wishlist : [],
+          recentlyViewed: Array.isArray(parsed.recentlyViewed) ? parsed.recentlyViewed : [],
+          reviews: Array.isArray(parsed.reviews)
+            ? parsed.reviews
+            : createInitialReviews(mergedProducts),
+          appliedCoupon: typeof parsed.appliedCoupon === 'string' ? parsed.appliedCoupon : null,
+          seededPracticePackV2Applied: migratedPack,
+          seededRealPhotosV3Applied: migratedPhotos,
+        };
+        if (shouldPersist) {
+          saveStore(cachedState);
+        }
         return cachedState;
       }
     } catch {

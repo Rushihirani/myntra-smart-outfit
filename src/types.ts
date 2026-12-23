@@ -38,6 +38,7 @@ export interface Product {
   fitType: FitType;
   garmentKind: GarmentKind;
   imageUrl?: string;
+  hasUploadedImage?: boolean;
   stock: Record<SizeCode, number>;
   rating: number;
   reviewCount: number;
@@ -54,12 +55,16 @@ export interface AdminStatus {
   authenticated: boolean;
 }
 
+export type AvatarGender = 'Men' | 'Women' | 'Neutral';
+
 export interface UserProfile {
   id: string;
   name: string;
   heightCm: number;
   weightKg: number;
   preferredFit: PreferredFit;
+  avatarGender?: AvatarGender;
+  avatarSkinTone?: string;
   updatedAt: string;
 }
 
@@ -120,6 +125,9 @@ export interface PopulatedCartItem extends CartItem {
 export interface CartResponse {
   items: PopulatedCartItem[];
   subtotal: number;
+  discountAmount: number;
+  appliedCoupon: string | null;
+  bestCouponCode: string | null;
   shippingFee: number;
   total: number;
   freeShippingThreshold: number;
@@ -163,11 +171,104 @@ export interface Order {
   paymentMethod: 'COD' | 'UPI' | 'Card';
   items: OrderItem[];
   subtotal: number;
+  discountAmount?: number;
+  couponCode?: string | null;
   shippingFee: number;
   total: number;
-  status: 'Confirmed' | 'Preparing Shipment';
+  status: 'Confirmed' | 'Preparing Shipment' | 'Cancelled';
   placedAt: string;
   feedbackSubmitted: Record<string, boolean>;
+}
+
+export interface Coupon {
+  code: string;
+  title: string;
+  description: string;
+  discountType: 'percent' | 'flat' | 'freeship';
+  value: number;
+  maxDiscount: number;
+  minSubtotal: number;
+  occasionScope?: Occasion;
+  categoryScope?: Category;
+  active: boolean;
+}
+
+export interface EvaluatedCoupon extends Coupon {
+  eligible: boolean;
+  estimatedSavings: number;
+  reason: string;
+  isBest: boolean;
+}
+
+export interface PincodeCheck {
+  pincode: string;
+  serviceable: boolean;
+  city: string;
+  state: string;
+  zone: string;
+  estimatedDays: number;
+  deliveryDateLabel: string;
+  codAvailable: boolean;
+  expressAvailable: boolean;
+  easyExchangeDays: number;
+  message: string;
+}
+
+export interface ProductReview {
+  id: string;
+  productId: string;
+  authorName: string;
+  rating: number;
+  fitRating: FitRating;
+  title: string;
+  comment: string;
+  verifiedPurchase: boolean;
+  createdAt: string;
+}
+
+export interface ProductReviewSummary {
+  productId: string;
+  averageRating: number;
+  totalReviews: number;
+  starCounts: Record<1 | 2 | 3 | 4 | 5, number>;
+  fitBreakdown: {
+    tooTightPct: number;
+    justRightPct: number;
+    tooLoosePct: number;
+    totalFitReports: number;
+  };
+  reviews: ProductReview[];
+}
+
+export interface RecommendedProduct {
+  product: Product;
+  score: number;
+  reason: string;
+}
+
+export interface ProductRecommendations {
+  similar: RecommendedProduct[];
+  completeTheLook: RecommendedProduct[];
+  boughtTogether: RecommendedProduct[];
+}
+
+export interface SearchSuggestions {
+  query: string;
+  trendingSearches: string[];
+  brands: string[];
+  categories: Category[];
+  occasions: Occasion[];
+  fabrics: string[];
+  products: Array<{
+    id: string;
+    title: string;
+    brand: string;
+    category: Category;
+    price: number;
+    imageUrl?: string;
+    colorHex: string;
+    garmentKind: GarmentKind;
+  }>;
 }
 
 export interface StoreInsights {

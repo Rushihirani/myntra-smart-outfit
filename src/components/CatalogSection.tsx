@@ -1,6 +1,15 @@
-import { Check, Layers, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Check, Heart, Layers, Search, SlidersHorizontal, Sparkles, TrendingUp, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { api } from '../api.ts';
 import { formatINR } from '../format.ts';
-import type { Category, Occasion, Product, SizeCode } from '../types.ts';
+import type {
+  Category,
+  Occasion,
+  Product,
+  RecommendedProduct,
+  SearchSuggestions,
+  SizeCode,
+} from '../types.ts';
 import { GarmentVisual } from './GarmentVisual.tsx';
 
 export interface CatalogFilters {
@@ -20,6 +29,11 @@ interface CatalogSectionProps {
   onSelectProduct: (product: Product) => void;
   onAddToOutfit: (product: Product) => void;
   outfitIds: Set<string>;
+  wishlistIds: Set<string>;
+  onToggleWishlist: (product: Product) => void;
+  forYou: RecommendedProduct[];
+  trending: RecommendedProduct[];
+  recentlyViewed: Product[];
 }
 
 const CATEGORIES: Array<'All' | Category> = ['All', 'Top', 'Bottom', 'Footwear', 'Accessory'];
@@ -34,7 +48,44 @@ export function CatalogSection({
   onSelectProduct,
   onAddToOutfit,
   outfitIds,
+  wishlistIds,
+  onToggleWishlist,
+  forYou,
+  trending,
+  recentlyViewed,
 }: CatalogSectionProps) {
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestions, setSuggestions] = useState<SearchSuggestions | null>(null);
+  const [recTab, setRecTab] = useState<'for-you' | 'trending'>('for-you');
+  const searchBoxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!suggestOpen) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      api
+        .getSearchSuggestions(filters.q)
+        .then((res) => {
+          if (active) setSuggestions(res);
+        })
+        .catch(() => {});
+    }, 100);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [filters.q, suggestOpen]);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setSuggestOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
   const hasActiveFilters =
     filters.category !== 'All' ||
     filters.occasion !== 'All' ||
@@ -53,6 +104,8 @@ export function CatalogSection({
     });
   };
 
+  const activeRecs = recTab === 'for-you' ? forYou : trending;
+
   return (
     <section id="catalog-grid" className="mx-auto max-w-[1320px] px-4 py-10 sm:px-6 sm:py-12 lg:px-8">
       {/* Section Header */}
@@ -67,7 +120,7 @@ export function CatalogSection({
         </div>
 
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-3">
-          <div className="relative w-full sm:w-64 lg:w-72">
+          <div ref={searchBoxRef} className="relative w-full sm:w-64 lg:w-80">
             <Search
               className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#5C5C66]"
               aria-hidden="true"
@@ -75,11 +128,134 @@ export function CatalogSection({
             <input
               type="search"
               value={filters.q}
-              onChange={(e) => onChangeFilters({ ...filters, q: e.target.value })}
+              onFocus={() => setSuggestOpen(true)}
+              onChange={(e) => {
+                setSuggestOpen(true);
+                onChangeFilters({ ...filters, q: e.target.value });
+              }}
               placeholder="Search brand, fabric, piece…"
               aria-label="Search products"
               className="h-11 w-full border border-[#E4E4E7] bg-white pr-3 pl-9 text-sm text-[#111113] placeholder:text-[#8E8E98] focus:border-[#111113] focus:outline-none sm:h-10"
             />
+
+            {/* Live Autocomplete Dropdown */}
+            {suggestOpen && suggestions && (
+              <div className="absolute top-full right-0 left-0 z-30 mt-1 border border-[#111113] bg-white shadow-xl">
+                {suggestions.products.length > 0 && (
+                  <div className="border-b border-[#E4E4E7] p-2">
+                    <div className="px-2 pb-1.5 font-mono text-[10px] tracking-wide text-[#8E8E98] uppercase">
+                      {filters.q.trim() ? 'Matching pieces' : 'Trending now'}
+                    </div>
+                    {suggestions.products.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setSuggestOpen(false);
+                          const full =
+                            products.find((p) => p.id === item.id) ??
+                            forYou.find((r) => r.product.id === item.id)?.product ??
+                            trending.find((r) => r.product.id === item.id)?.product;
+                          if (full) {
+                            onSelectProduct(full);
+                          } else {
+                            onChangeFilters({ ...filters, q: item.title });
+                          }
+                        }}
+                        className="flex w-full cursor-pointer items-center justify-between gap-2 px-2 py-1.5 text-left hover:bg-[#F3F3F5]"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-[#111113]">
+                            {item.title}
+                          </div>
+                          <div className="text-[10.5px] text-[#5C5C66]">
+                            {item.brand} · {item.category}
+                          </div>
+                        </div>
+                        <span className="font-mono text-xs text-[#111113] tabular-nums shrink-0">
+                          {formatINR(item.price)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {(suggestions.brands.length > 0 ||
+                  suggestions.occasions.length > 0 ||
+                  suggestions.trendingSearches.length > 0) && (
+                  <div className="space-y-2 p-3">
+                    {suggestions.brands.length > 0 && (
+                      <div>
+                        <div className="font-mono text-[10px] tracking-wide text-[#8E8E98] uppercase">
+                          Brands
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                          {suggestions.brands.map((brand) => (
+                            <button
+                              key={brand}
+                              type="button"
+                              onClick={() => {
+                                onChangeFilters({ ...filters, q: brand });
+                                setSuggestOpen(false);
+                              }}
+                              className="cursor-pointer text-xs font-medium text-[#111113] hover:text-[#C81E51]"
+                            >
+                              {brand}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {suggestions.occasions.length > 0 && (
+                      <div>
+                        <div className="font-mono text-[10px] tracking-wide text-[#8E8E98] uppercase">
+                          Occasions
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                          {suggestions.occasions.map((occ) => (
+                            <button
+                              key={occ}
+                              type="button"
+                              onClick={() => {
+                                onChangeFilters({ ...filters, occasion: occ, q: '' });
+                                setSuggestOpen(false);
+                              }}
+                              className="cursor-pointer text-xs font-medium text-[#C81E51] hover:underline"
+                            >
+                              {occ}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {suggestions.trendingSearches.length > 0 && (
+                      <div>
+                        <div className="font-mono text-[10px] tracking-wide text-[#8E8E98] uppercase">
+                          Popular searches
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                          {suggestions.trendingSearches.map((term) => (
+                            <button
+                              key={term}
+                              type="button"
+                              onClick={() => {
+                                onChangeFilters({ ...filters, q: term });
+                                setSuggestOpen(false);
+                              }}
+                              className="cursor-pointer text-xs text-[#5C5C66] hover:text-[#111113]"
+                            >
+                              {term}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <select
@@ -252,6 +428,7 @@ export function CatalogSection({
         <div className="grid grid-cols-1 gap-x-5 gap-y-9 sm:grid-cols-2 lg:grid-cols-3 lg:gap-x-6 lg:gap-y-10 xl:grid-cols-4">
           {products.map((product) => {
             const inOutfit = outfitIds.has(product.id);
+            const wishlisted = wishlistIds.has(product.id);
             const discountPct = Math.round(((product.mrp - product.price) / product.mrp) * 100);
             const availableSizes = SIZES.filter((s) => product.stock[s] > 0);
 
@@ -261,13 +438,33 @@ export function CatalogSection({
                 className="group flex flex-col justify-between transition-transform duration-200 ease-out hover:-translate-y-0.5"
               >
                 <div>
-                  <button
-                    type="button"
-                    onClick={() => onSelectProduct(product)}
-                    className="block w-full cursor-pointer overflow-hidden border border-[#E4E4E7]/80 bg-[#F3F3F5] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C81E51]"
-                  >
-                    <GarmentVisual product={product} className="aspect-[3/4] w-full" />
-                  </button>
+                  <div className="relative overflow-hidden border border-[#E4E4E7]/80 bg-[#F3F3F5]">
+                    <button
+                      type="button"
+                      onClick={() => onSelectProduct(product)}
+                      className="block w-full cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C81E51]"
+                    >
+                      <GarmentVisual product={product} className="aspect-[3/4] w-full" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onToggleWishlist(product)}
+                      aria-label={
+                        wishlisted
+                          ? `Remove ${product.title} from wishlist`
+                          : `Save ${product.title} to wishlist`
+                      }
+                      aria-pressed={wishlisted}
+                      className="absolute top-2.5 right-2.5 flex h-9 w-9 cursor-pointer items-center justify-center border border-[#E4E4E7]/90 bg-white/95 text-[#111113] transition-colors hover:border-[#111113]"
+                    >
+                      <Heart
+                        className={`h-4 w-4 ${
+                          wishlisted ? 'fill-[#C81E51] text-[#C81E51]' : 'text-[#111113]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
 
                   <div className="mt-3.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#5C5C66]">
                     <span className="font-medium text-[#111113]">{product.brand}</span>
@@ -304,7 +501,7 @@ export function CatalogSection({
 
                 <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-[#E4E4E7] pt-3">
                   <span className="font-mono text-[11px] text-[#5C5C66]">
-                    {availableSizes.join(' · ')}
+                    {availableSizes.length > 0 ? availableSizes.join(' · ') : 'Sold out'}
                   </span>
 
                   <div className="flex items-center gap-2.5">
@@ -345,6 +542,106 @@ export function CatalogSection({
               </article>
             );
           })}
+        </div>
+      )}
+
+      {/* Backend Recommendations Strip: Picked For You & Trending Now */}
+      {activeRecs.length > 0 && (
+        <div className="mt-14 border-t border-[#E4E4E7] pt-10">
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+            <div>
+              <h3 className="font-editorial text-2xl font-bold tracking-[-0.025em] text-[#111113]">
+                Recommended For You
+              </h3>
+              <p className="mt-1 text-xs text-[#5C5C66]">
+                Ranked from your saved wishlist, recent views, order pairings, and fit accuracy signals.
+              </p>
+            </div>
+            <div className="inline-flex bg-[#F3F3F5] p-1 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => setRecTab('for-you')}
+                className={`inline-flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors ${
+                  recTab === 'for-you'
+                    ? 'bg-white text-[#111113] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                    : 'text-[#5C5C66] hover:text-[#111113]'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Picked for You</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRecTab('trending')}
+                className={`inline-flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors ${
+                  recTab === 'trending'
+                    ? 'bg-white text-[#111113] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                    : 'text-[#5C5C66] hover:text-[#111113]'
+                }`}
+              >
+                <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Trending</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="no-scrollbar mt-6 flex gap-4 overflow-x-auto pb-2 lg:grid lg:grid-cols-6 lg:overflow-visible">
+            {activeRecs.slice(0, 6).map(({ product, reason }) => (
+              <button
+                key={product.id}
+                type="button"
+                onClick={() => onSelectProduct(product)}
+                className="group w-44 shrink-0 cursor-pointer text-left lg:w-auto"
+              >
+                <div className="overflow-hidden border border-[#E4E4E7]/80 bg-[#F3F3F5]">
+                  <GarmentVisual product={product} className="aspect-[3/4] w-full" />
+                </div>
+                <div className="mt-2 truncate text-[10.5px] font-medium text-[#C81E51]">
+                  {reason}
+                </div>
+                <div className="mt-0.5 truncate text-xs font-semibold text-[#111113] group-hover:text-[#C81E51]">
+                  {product.title}
+                </div>
+                <div className="mt-0.5 font-mono text-xs text-[#5C5C66] tabular-nums">
+                  {formatINR(product.price)}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Recently Viewed Strip */}
+      {recentlyViewed.length > 0 && (
+        <div className="mt-10 border-t border-[#E4E4E7] pt-8">
+          <div className="flex items-baseline justify-between">
+            <h3 className="font-editorial text-xl font-bold tracking-[-0.02em] text-[#111113]">
+              Recently Viewed
+            </h3>
+            <span className="font-mono text-[11px] text-[#5C5C66] tabular-nums">
+              {recentlyViewed.length} items
+            </span>
+          </div>
+          <div className="no-scrollbar mt-4 flex gap-3.5 overflow-x-auto pb-2">
+            {recentlyViewed.slice(0, 8).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectProduct(item)}
+                className="group w-36 shrink-0 cursor-pointer text-left"
+              >
+                <div className="overflow-hidden border border-[#E4E4E7]/80 bg-[#F3F3F5]">
+                  <GarmentVisual product={item} className="aspect-[3/4] w-full" />
+                </div>
+                <div className="mt-1.5 truncate text-xs font-medium text-[#111113] group-hover:text-[#C81E51]">
+                  {item.title}
+                </div>
+                <div className="font-mono text-[11px] text-[#5C5C66] tabular-nums">
+                  {formatINR(item.price)}
+                </div>
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </section>
